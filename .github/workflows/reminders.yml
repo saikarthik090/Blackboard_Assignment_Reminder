@@ -2,11 +2,11 @@ name: Assignment reminders
 
 on:
   schedule:
-    - cron: "7 * * * *"
-  workflow_dispatch:
+    - cron: "7 * * * *"      # every hour
+  workflow_dispatch:          # lets you run it manually from the Actions tab
     inputs:
       test:
-        description: "Send a test WhatsApp message only"
+        description: "Send a test message only"
         type: boolean
         default: false
 
@@ -29,6 +29,11 @@ jobs:
       - name: Run tracker
         env:
           BB_ICS_URL: ${{ secrets.BB_ICS_URL }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          WA_TOKEN: ${{ secrets.WA_TOKEN }}
+          WA_PHONE_ID: ${{ secrets.WA_PHONE_ID }}
+          WA_TO: ${{ secrets.WA_TO }}
           WA_PHONE: ${{ secrets.WA_PHONE }}
           WA_APIKEY: ${{ secrets.WA_APIKEY }}
           USER_NAME: Sai
