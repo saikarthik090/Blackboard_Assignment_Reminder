@@ -1,4 +1,4 @@
-# 📚 Blackboard Assignment Reminder Bot (Telegram / WhatsApp)
+# 📚 Blackboard Assignment Reminder Bot
 
 [![Tests](https://github.com/saikarthik090/Blackboard_Assignment_Reminder/actions/workflows/tests.yml/badge.svg)](https://github.com/saikarthik090/Blackboard_Assignment_Reminder/actions/workflows/tests.yml)
 
