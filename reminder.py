@@ -2,23 +2,32 @@
 Blackboard -> WhatsApp assignment reminder bot.
 
 Reads a private Blackboard calendar feed (.ics) and sends WhatsApp messages
-through the CallMeBot API when:
+to Telegram or WhatsApp (Meta Cloud API / CallMeBot) when:
   * a NEW assignment / test appears
   * a due date CHANGES
   * something is due in 3 days, 1 day, 6 hours or 2 hours
   * every morning (digest of everything due in the next 7 days)
 
 Environment variables (stored as GitHub Actions secrets):
-  BB_ICS_URL  - Blackboard calendar feed link
-  WA_PHONE    - WhatsApp number with country code, e.g. +14165551234
-  WA_APIKEY   - CallMeBot API key
+  BB_ICS_URL   - Blackboard calendar feed link
+  Telegram (used first when set):
+    TG_TOKEN     - bot token from @BotFather
+    TG_CHAT_ID   - your chat id
+  Meta WhatsApp Cloud API (recommended):
+    WA_TOKEN     - permanent system-user access token
+    WA_PHONE_ID  - "Phone number ID" from the WhatsApp API Setup page
+    WA_TO        - your WhatsApp number with country code, e.g. +14165551234
+    WA_TEMPLATE  - approved template name (default: assignment_alert)
+  CallMeBot (fallback, used when WA_TOKEN is not set):
+    WA_PHONE     - your WhatsApp number with country code
+    WA_APIKEY    - CallMeBot API key
 Optional:
   USER_NAME   - name used in the morning greeting
   DRY_RUN=1   - print messages instead of sending them
 
 Usage:
   python reminder.py          # normal run (scheduled hourly)
-  python reminder.py --test   # send one test message
+  python reminder.py --test   # send one test message (hello_world template)
 """
 
 from __future__ import annotations
@@ -164,10 +173,55 @@ def plan_messages(items: list[dict], state: dict, now: dt.datetime,
 
 
 # ------------------------------------------------------------------ WhatsApp
-def send_whatsapp(text: str) -> None:
-    if os.environ.get("DRY_RUN") == "1":
-        print("---- WOULD SEND ----\n" + text + "\n")
-        return
+GRAPH_URL = "https://graph.facebook.com/{version}/{phone_id}/messages"
+MAX_PARAM_CHARS = 900
+
+
+def to_template_param(text: str) -> str:
+    """WhatsApp template variables can't contain newlines, tabs or long runs
+    of spaces, so flatten a multi-line message into one line."""
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    flat = " | ".join(line for line in lines if line)
+    if len(flat) > MAX_PARAM_CHARS:
+        flat = flat[: MAX_PARAM_CHARS - 1] + "…"
+    return flat
+
+
+def build_cloud_payload(to: str, text: str | None, template: str, lang: str) -> dict:
+    """Request body for the Meta WhatsApp Cloud API.
+    text=None sends Meta's pre-approved hello_world template (setup test)."""
+    if text is None:
+        tpl = {"name": "hello_world", "language": {"code": "en_US"}}
+    else:
+        tpl = {
+            "name": template,
+            "language": {"code": lang},
+            "components": [{
+                "type": "body",
+                "parameters": [{"type": "text", "text": to_template_param(text)}],
+            }],
+        }
+    return {"messaging_product": "whatsapp", "to": to.lstrip("+"),
+            "type": "template", "template": tpl}
+
+
+def send_cloud_api(text: str | None) -> bool:
+    url = GRAPH_URL.format(version=os.environ.get("GRAPH_VERSION", "v23.0"),
+                           phone_id=os.environ["WA_PHONE_ID"])
+    payload = build_cloud_payload(
+        os.environ["WA_TO"], text,
+        os.environ.get("WA_TEMPLATE", "assignment_alert"),
+        os.environ.get("WA_TEMPLATE_LANG", "en"),
+    )
+    r = requests.post(url, json=payload, timeout=30,
+                      headers={"Authorization": f"Bearer {os.environ['WA_TOKEN']}"})
+    if r.status_code != 200:
+        print(f"WhatsApp Cloud API send failed ({r.status_code}): {r.text[:300]}")
+        return False
+    return True
+
+
+def send_callmebot(text: str) -> bool:
     url = (
         "https://api.callmebot.com/whatsapp.php?"
         f"phone={urllib.parse.quote(os.environ['WA_PHONE'])}"
@@ -175,23 +229,67 @@ def send_whatsapp(text: str) -> None:
         f"&apikey={urllib.parse.quote(os.environ['WA_APIKEY'])}"
     )
     r = requests.get(url, timeout=30)
-    if r.status_code != 200:
-        print(f"WhatsApp send failed ({r.status_code}): {r.text[:200]}")
     time.sleep(3)  # respect CallMeBot rate limit
+    if r.status_code != 200:
+        print(f"CallMeBot send failed ({r.status_code}): {r.text[:200]}")
+        return False
+    return True
+
+
+# ------------------------------------------------------------------ Telegram
+TEST_TEXT = "👋 Test from your Blackboard assignment tracker. Notifications are working!"
+
+
+def send_telegram(text: str | None) -> bool:
+    url = f"https://api.telegram.org/bot{os.environ['TG_TOKEN']}/sendMessage"
+    r = requests.post(url, timeout=30, json={
+        "chat_id": os.environ["TG_CHAT_ID"],
+        "text": (text or TEST_TEXT)[:4000],
+        "disable_web_page_preview": True,
+    })
+    if r.status_code != 200:
+        print(f"Telegram send failed ({r.status_code}): {r.text[:300]}")
+        return False
+    return True
+
+
+# ------------------------------------------------------------------ dispatcher
+def active_channel() -> str:
+    """Pick the first channel whose secrets are configured."""
+    if os.environ.get("TG_TOKEN") and os.environ.get("TG_CHAT_ID"):
+        return "telegram"
+    if os.environ.get("WA_TOKEN"):
+        return "whatsapp-cloud"
+    return "whatsapp-callmebot"
+
+
+def send_whatsapp(text: str | None) -> bool:
+    """Send a notification on the configured channel:
+    Telegram > Meta WhatsApp Cloud API > CallMeBot.
+    text=None means 'setup test message'."""
+    if os.environ.get("DRY_RUN") == "1":
+        print("---- WOULD SEND ----\n" + (text or "[test message]") + "\n")
+        return True
+    channel = active_channel()
+    if channel == "telegram":
+        return send_telegram(text)
+    if channel == "whatsapp-cloud":
+        return send_cloud_api(text)
+    return send_callmebot(text or TEST_TEXT)
 
 
 # ------------------------------------------------------------------ entry point
 def main() -> None:
     if "--test" in sys.argv:
-        send_whatsapp("👋 Test from your Blackboard assignment tracker. WhatsApp is working!")
-        return
+        sys.exit(0 if send_whatsapp(None) else 1)
     items = fetch_items(os.environ["BB_ICS_URL"])
     messages, state = plan_messages(items, load_state(), dt.datetime.now(TZ),
                                     os.environ.get("USER_NAME", ""))
-    for m in messages:
-        send_whatsapp(m)
+    failed = sum(not send_whatsapp(m) for m in messages)
     save_state(state)
-    print(f"Checked {len(items)} calendar items, sent {len(messages)} message(s).")
+    print(f"Checked {len(items)} calendar items, sent {len(messages) - failed}/{len(messages)} message(s).")
+    if failed:
+        sys.exit(1)  # makes the GitHub Actions run show red so you notice
 
 
 if __name__ == "__main__":
