@@ -70,3 +70,34 @@ def test_parse_ics_handles_utc_and_all_day():
     items = {i["uid"]: i for i in parse_ics(raw)}
     assert items["x"]["due"].hour == 23 and items["x"]["due"].day == 30  # UTC -> Toronto
     assert items["y"]["due"].hour == 23 and items["y"]["due"].minute == 59
+
+
+def test_template_param_is_single_line_and_short():
+    from reminder import to_template_param
+    p = to_template_param("☀️ Good morning!\n• A1 — Mon\n\n•   Quiz    — Tue\t\n" + "x" * 2000)
+    assert "\n" not in p and "\t" not in p and "    " not in p
+    assert p.startswith("☀️ Good morning! | • A1 — Mon | • Quiz — Tue")
+    assert len(p) <= 900
+
+
+def test_cloud_payload_shapes():
+    from reminder import build_cloud_payload
+    test = build_cloud_payload("+16475550000", None, "assignment_alert", "en")
+    assert test["to"] == "16475550000"
+    assert test["template"]["name"] == "hello_world"
+    real = build_cloud_payload("+16475550000", "⚠️ Due TOMORROW\nEssay", "assignment_alert", "en")
+    param = real["template"]["components"][0]["parameters"][0]["text"]
+    assert real["template"]["name"] == "assignment_alert"
+    assert param == "⚠️ Due TOMORROW | Essay"
+
+
+def test_channel_priority(monkeypatch):
+    from reminder import active_channel
+    for k in ("TG_TOKEN", "TG_CHAT_ID", "WA_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    assert active_channel() == "whatsapp-callmebot"
+    monkeypatch.setenv("WA_TOKEN", "x")
+    assert active_channel() == "whatsapp-cloud"
+    monkeypatch.setenv("TG_TOKEN", "t")
+    monkeypatch.setenv("TG_CHAT_ID", "1")
+    assert active_channel() == "telegram"
